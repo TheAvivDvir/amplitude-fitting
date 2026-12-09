@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ampfit-dashboard",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "ampfit", "serve", "--port", "8765"],
+      "port": 8765
+    }
+  ]
+}

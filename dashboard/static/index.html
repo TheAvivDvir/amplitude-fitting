@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amplitude Fitting Lab</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Amplitude Fitting Lab</div>
+  <div id="dataset-info" class="muted"></div>
+  <div class="spacer"></div>
+  <button id="new-run" class="primary">▶ New run</button>
+  <div id="live" class="live" title="Checks results/ for new runs every 3 s"><span class="dot"></span>live</div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="side-head">
+      <h2>Runs</h2>
+      <input id="run-filter" type="search" placeholder="Filter (method, label…)">
+      <label class="check"><input type="checkbox" id="hide-test"> hide test runs (n_max)</label>
+    </div>
+    <div class="side-hint muted">Click a run to open it. Tick runs to compare them with it.</div>
+    <ul id="run-list"></ul>
+  </aside>
+
+  <main>
+    <div id="run-header" class="run-header"></div>
+    <div class="sticky-bar">
+    <nav class="tabs" id="tabs">
+      <button data-tab="spectrum" class="active">Spectrum</button>
+      <button data-tab="traces">Traces</button>
+      <button data-tab="diagnostics">Diagnostics</button>
+      <button data-tab="compare">Compare</button>
+      <button data-tab="method">Method plots</button>
+      <button data-tab="algorithm">Algorithm</button>
+      <button data-tab="notes">Notes &amp; log</button>
+    </nav>
+      <div class="controls" id="global-controls">
+        <div class="seg" id="amp-col">
+          <button data-v="amplitude" class="on">Raw</button>
+          <button data-v="amplitude_drift">Drift-corrected</button>
+          <button data-v="amplitude_temp">Temperature-corrected</button>
+        </div>
+        <label>Bin <input id="bin-width" type="number" value="2" min="0.1" step="0.5" disabled> <span id="bin-unit">ADC</span></label>
+        <label title="Optimal histogram bin width (Shimazaki–Shinomoto, 0.25–8 ADC counts). The Gaussian fit is integrated over each bin, so the FWHM does not depend on the bin width. Untick to type a width."><input id="bin-auto" type="checkbox" checked> auto</label>
+        <label>Range ± <input id="n-sigma" type="number" value="10" min="1" step="1"> σ</label>
+        <label title="Gaussian fitted to the bins within mu ± k·sigma (window re-centred on the fit)">Fit ± <input id="fit-k" type="number" value="2.5" min="1" step="0.5"> σ</label>
+        <div class="seg" id="units">
+          <button data-v="adc" class="on">ADC</button>
+          <button data-v="rel">÷ median</button>
+          <button data-v="kev" title="Calibrated so that the fitted line position = 122 keV">Energy (keV)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Spectrum -->
+    <section id="tab-spectrum" class="tab active">
+      <div class="tiles" id="spectrum-tiles"></div>
+      <div class="card"><div id="plot-hist" class="plot tall"></div></div>
+    </section>
+
+    <!-- Traces -->
+    <section id="tab-traces" class="tab">
+      <div class="controls">
+        <button id="tr-prev">◀</button>
+        <label>Trace <input id="tr-index" type="number" value="0" min="0" step="1"></label>
+        <button id="tr-next">▶</button>
+        <span class="sep"></span>
+        <button id="tr-worst">Worst χ²</button>
+        <button id="tr-random">Random</button>
+        <span class="muted small">Tip: click any point in Diagnostics to open its trace. Arrow keys step.</span>
+      </div>
+      <div class="trace-grid">
+        <div>
+          <div class="card"><div id="plot-trace" class="plot tall"></div></div>
+          <div class="card"><div id="plot-resid" class="plot short"></div></div>
+          <div class="two">
+            <div class="card"><div id="plot-onset" class="plot"></div></div>
+            <div class="card"><div id="plot-peak" class="plot"></div></div>
+          </div>
+        </div>
+        <div class="card info" id="trace-info"></div>
+      </div>
+    </section>
+
+    <!-- Diagnostics -->
+    <section id="tab-diagnostics" class="tab">
+      <div class="controls"><span class="muted small">Click a point to open that trace.</span></div>
+      <div class="two">
+        <div class="card"><div id="plot-chi2" class="plot"></div></div>
+        <div class="card"><div id="plot-event" class="plot"></div></div>
+        <div class="card span2"><div id="plot-temp" class="plot xtall"></div></div>
+        <div class="card span2"><div id="plot-temp-resid" class="plot"></div></div>
+        <div class="card"><div id="plot-noise" class="plot"></div></div>
+      </div>
+    </section>
+
+    <!-- Compare -->
+    <section id="tab-compare" class="tab">
+      <div class="controls"><span class="muted small">Open run + ticked runs, all traces. In Energy (keV) mode each run is calibrated with its own fitted line = 122 keV.</span></div>
+      <div class="card"><table id="compare-table" class="table"></table></div>
+      <div class="card"><div id="plot-cmp-hist" class="plot tall"></div></div>
+      <div class="card"><div id="plot-cmp-diff" class="plot"></div></div>
+    </section>
+
+    <!-- Method plots -->
+    <section id="tab-method" class="tab">
+      <div id="method-desc" class="card prose"></div>
+      <div id="method-figs" class="two"></div>
+    </section>
+
+    <!-- Algorithm: how the open run's method works (ampfit/methods/algorithms/<method>.md + _common.md) -->
+    <section id="tab-algorithm" class="tab">
+      <div class="card prose algorithm" id="algorithm"></div>
+    </section>
+
+    <!-- Notes -->
+    <section id="tab-notes" class="tab">
+      <div class="two">
+        <div class="card prose" id="notes"></div>
+        <div class="card"><h3>Log</h3><pre id="log"></pre></div>
+      </div>
+    </section>
+
+    <div id="empty" class="empty hidden">
+      <h2>No runs yet</h2>
+      <p>Ask Claude to run a method, e.g. <code>python -m ampfit run fleischmann</code>. It shows up here automatically.</p>
+    </div>
+  </main>
+</div>
+<dialog id="run-dialog">
+  <form id="run-form" method="dialog">
+    <h2>Start a run</h2>
+    <label class="field">Method
+      <select id="rf-method"></select>
+    </label>
+    <p id="rf-desc" class="muted small"></p>
+    <div id="rf-params" class="param-grid"></div>
+    <div class="param-grid">
+      <label class="field">Label <span class="muted small">(shown in the run list)</span>
+        <input id="rf-label" type="text" placeholder="e.g. z_cut 4">
+      </label>
+      <label class="field">Quick test: first N traces <span class="muted small">(empty = all)</span>
+        <input id="rf-nmax" type="number" min="1" step="1" placeholder="all 9665">
+      </label>
+    </div>
+    <div id="rf-error" class="form-error hidden"></div>
+    <div class="dialog-actions">
+      <span class="muted small">Changed values are highlighted. The run appears in the list when it starts.</span>
+      <button type="button" id="rf-cancel">Cancel</button>
+      <button type="submit" id="rf-start" class="primary">▶ Start</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <h2 id="cd-title">Are you sure?</h2>
+    <p id="cd-text" class="cd-text"></p>
+    <div class="dialog-actions">
+      <button value="cancel" id="cd-cancel">Cancel</button>
+      <button value="ok" id="cd-ok" class="primary danger-fill">OK</button>
+    </div>
+  </form>
+</dialog>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
