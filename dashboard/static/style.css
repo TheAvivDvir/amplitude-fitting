@@ -199,3 +199,22 @@ dialog h2 { margin: 0 0 12px; font-size: 17px; }
   .two, .trace-grid { grid-template-columns: 1fr; }
   main { padding: 12px 16px; }
 }
+
+/* Algorithm tab: step tables, code excerpts and fold-out "inside this helper" boxes */
+.algorithm pre { background: var(--bg-2, rgba(127,127,127,.08)); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; }
+.algorithm table { border-collapse: collapse; margin: 8px 0 16px; }
+.algorithm th, .algorithm td { border-bottom: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
+.algorithm details { border: 1px solid var(--border); border-left: 3px solid var(--s1, #3b82f6); border-radius: 6px; padding: 6px 14px; margin: 10px 0 16px; }
+.algorithm details[open] { padding-bottom: 12px; }
+.algorithm summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.algorithm h2 { margin-top: 28px; }
+.algorithm h3 { margin-top: 22px; }
+
+/* Algorithm tab: each "Step n" section is a foldable block */
+.algorithm details.step { border: 1px solid var(--border); border-left: 1px solid var(--border); border-radius: 8px; padding: 0 18px; margin: 12px 0; }
+.algorithm details.step[open] { padding-bottom: 14px; }
+.algorithm details.step > summary { font-size: 1.25em; font-weight: 650; padding: 12px 0; list-style: none; }
+.algorithm details.step > summary::-webkit-details-marker { display: none; }
+.algorithm details.step > summary::before { content: "▸"; display: inline-block; width: 1.1em; transition: transform .15s; }
+.algorithm details.step[open] > summary::before { transform: rotate(90deg); }
+.algorithm details.step[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; }

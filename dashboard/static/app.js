@@ -175,6 +175,8 @@ function color(id) {
 function releaseColor(id) { if (id !== state.primary && !state.compare.has(id)) delete state.colorOf[id]; }
 function runName(s) { return s.method + (s.label ? ` · ${s.label}` : ""); }
 function fwhmEvOf(s, col = "amplitude") { return s?.stats?.fwhm_adc?.[col]?.all?.fwhm_eV; }
+// amplitude column of a run; "T + gain drift" falls back to temperature-corrected for runs that do not have it
+function colOf(c, col) { return c[col] || (col === "amplitude_final" ? c.amplitude_temp : null) || c.amplitude; }
 function fwhmOf(s, col = "amplitude", set = "all") { return s?.stats?.fwhm_adc?.[col]?.[set]?.fwhm; }
 function shownRuns() {
   const f = $("#run-filter").value.toLowerCase(), hide = $("#hide-test").checked;
@@ -195,7 +197,8 @@ function renderRunList() {
     const note = s.has_notes ? `<span class="badge note" title="Has notes">notes</span>` : "";
     const test = s.params?.n_max ? `<span class="badge" title="Only the first ${s.params.n_max} traces">n=${s.params.n_max}</span>` : "";
     const fw = s.status === "done" && s.stats?.fwhm_adc
-      ? `FWHM @${LINE_KEV} keV: ${fmt(fwhmEvOf(s), 0)} · drift ${fmt(fwhmEvOf(s, "amplitude_drift"), 0)} · T ${fmt(fwhmEvOf(s, "amplitude_temp"), 0)} eV` : "";
+      ? `FWHM @${LINE_KEV} keV: ${fmt(fwhmEvOf(s), 0)} · drift ${fmt(fwhmEvOf(s, "amplitude_drift"), 0)} · T ${fmt(fwhmEvOf(s, "amplitude_temp"), 0)}`
+        + (fin(fwhmEvOf(s, "amplitude_final")) ? ` · T+drift ${fmt(fwhmEvOf(s, "amplitude_final"), 0)}` : "") + " eV" : "";
     li.innerHTML = `<input type="checkbox" ${state.compare.has(s.id) ? "checked" : ""} ${s.id === state.primary ? "disabled" : ""} title="Compare with the open run">
       <div><div class="run-title">${sw}${esc(runName(s))} ${badge}${test}${note}</div>
       <div class="run-sub">${when(s.id)}${s.N ? ` · ${s.params?.n_max || s.N} traces` : ""}${s.runtime_s ? ` · ${Math.round(s.runtime_s)} s` : ""}</div>
@@ -387,7 +390,7 @@ function lineFitAdc(vals) {
 }
 function ampInfo(d, col = state.ampCol) {
   const c = d.columns;
-  const a = c[col] || c.amplitude;
+  const a = colOf(c, col);
   if (!a) return null;
   const vals = a.filter(fin);
   let scale = 1, unit = "ADC counts", short = "ADC", lineAdc = NaN;
@@ -489,7 +492,7 @@ function renderSpectrum(d) {
   if (st.median_reduced_chi2) tiles.push(["Median χ²/ndf", fmt(st.median_reduced_chi2, 3), `pulse fit, ndf = ${st.ndf}`]);
   $("#spectrum-tiles").innerHTML = tiles.map(([kk, vv, s]) => `<div class="tile"><div class="k">${kk}</div><div class="v">${vv}</div><div class="s">${s}</div></div>`).join("");
 }
-function colName(c) { return { amplitude: "raw", amplitude_drift: "drift-corrected", amplitude_temp: "temperature-corrected" }[c] || c; }
+function colName(c) { return { amplitude: "raw", amplitude_drift: "drift-corrected", amplitude_temp: "temperature-corrected", amplitude_final: "T + gain drift" }[c] || c; }
 
 // ------------------------------------------------------------------ Traces
 function traceRuns() { return [state.primary, ...state.compare].filter((id) => state.runs.find((r) => r.id === id && r.status === "done")); }
@@ -560,7 +563,7 @@ async function renderTrace() {
     const s = state.runs.find((r) => r.id === id), r = f.row;
     const keys = ["chi2", "shift", "A", "c"].filter((k) => k in r);
     const ndf = s.stats?.ndf;
-    const amps = ["amplitude", "amplitude_drift", "amplitude_temp"].filter((k) => k in r);
+    const amps = ["amplitude", "amplitude_drift", "amplitude_temp", "amplitude_final"].filter((k) => k in r);
     html += `<div class="runhead"><span class="swatch" style="background:${color(id)}"></span>${esc(runName(s))}</div><table>
       ${amps.map((k) => `<tr class="${k === state.ampCol ? "sel" : ""}"><td>${colName(k)}</td><td>${fmtAmp(s, k, r[k])}</td></tr>`).join("")}
       ${keys.map((k) => `<tr><td>${k}</td><td>${fmtG(r[k])}</td></tr>`).join("")}
@@ -588,7 +591,7 @@ function clickToTrace(id) {
 function renderDiagnostics(d) {
   const info = ampInfo(d);
   const c = d.columns;
-  if (!info) { ["plot-chi2", "plot-event", "plot-temp", "plot-temp-resid", "plot-noise"].forEach((p) => noData(p, "No per-trace data")); return; }
+  if (!info) { ["plot-chi2", "plot-event", "plot-temp", "plot-temp-resid", "plot-temp-time", "plot-noise"].forEach((p) => noData(p, "No per-trace data")); return; }
   const { a, scale } = info;
   const [lo, hi] = rangeFor(info);
   const all = a.map((_, i) => i);
@@ -675,6 +678,30 @@ function renderDiagnostics(d) {
     } else noData("plot-temp-resid", "No temperature fit stored for this run");
   } else { noData("plot-temp", "No T4 column"); noData("plot-temp-resid", "No T4 column"); }
 
+  // temperature-corrected amplitude of the clean traces vs. the time the trace was triggered
+  if (c.time_s && c.amplitude_temp) {
+    const tInfo = ampInfo(d, "amplitude_temp"), [tlo, thi] = rangeFor(tInfo);
+    const At = (i) => c.amplitude_temp[i] / tInfo.scale, tm = (i) => c.time_s[i] / 60;
+    const I = all.filter((i) => c.clean?.[i] && fin(c.amplitude_temp[i]) && fin(c.time_s[i])).sort((x, y) => c.time_s[x] - c.time_s[y]);
+    const bx = [], by = [];  // median per minute
+    for (let s = 0; s < I.length;) {
+      const m0 = Math.floor(tm(I[s])); let e = s;
+      while (e < I.length && Math.floor(tm(I[e])) === m0) e++;
+      if (e - s >= 5) { bx.push(m0 + 0.5); by.push(median(I.slice(s, e).map(At))); }
+      s = e;
+    }
+    plot("plot-temp-time", [
+      { ...pts(I, tm, At), name: `clean traces (${I.length})`, showlegend: true,
+        hovertemplate: "trace %{customdata}<br>t %{x:.2f} min<br>A %{y:.6g}<extra></extra>" },
+      { type: "scatter", mode: "lines", x: bx, y: by, name: "median per minute", line: { color: "#ff9f1c", width: 2 } }], {
+      title: { text: `Temperature-corrected amplitude vs. trigger time · clean traces with a temperature correction (${I.length})` },
+      xaxis: { title: { text: "Time since the start of the file (min)" } },
+      yaxis: { title: { text: `Temperature-corrected amplitude (${tInfo.unit})` }, range: [tlo, thi] },
+      legend: { x: 0.99, xanchor: "right", y: 0.99, bgcolor: "rgba(0,0,0,0)" },
+    });
+    clickToTrace("plot-temp-time");
+  } else noData("plot-temp-time", c.amplitude_temp ? "No trigger time stored for this run" : "No temperature-corrected amplitudes");
+
   if (c.noise_sigma) {
     plot("plot-noise", [pts(all, ev, (i) => c.noise_sigma[i])], {
       title: { text: "Baseline noise σ vs. event" }, xaxis: { title: { text: "Event number" } },
@@ -722,18 +749,18 @@ async function renderCompare() {
       shapes.push({ type: "line", x0: fw.xl, x1: fw.xr, y0: fw.half, y1: fw.half, line: { color: color(s.id), width: 1.5, dash: "dash" } });
     }
     rows.push({ s, n: p.x.length, centre: fw.mu * p.inf.scale, fwhmNow: fw.fwhm * toU, fwhmErr: fw.fwhmErr * toU, ev: fw.fwhm * toEv, evErr: fw.fwhmErr * toEv,
-      raw: fwhmEvOf(s), drift: fwhmEvOf(s, "amplitude_drift"), temp: fwhmEvOf(s, "amplitude_temp"),
+      raw: fwhmEvOf(s), drift: fwhmEvOf(s, "amplitude_drift"), temp: fwhmEvOf(s, "amplitude_temp"), fin: fwhmEvOf(s, "amplitude_final"),
       exp: st.fwhm_expected_adc ? st.fwhm_expected_adc * p.evPerAdc : NaN });
   });
   const best = (key) => Math.min(...rows.map((r) => r[key]).filter(fin));
   const cell = (r, key, d = 1, extra = "") => `<td class="${fin(r[key]) && r[key] === best(key) && rows.length > 1 ? "best" : ""}">${fmt(r[key], d)}${extra}</td>`;
   const c0 = rows[0]?.centre;
   $("#compare-table").innerHTML = `<tr><th>Run</th><th>Traces</th><th title="Fitted line position in ADC counts and its difference to the open (first) run">Line centre (ADC)</th><th>FWHM (${colName(state.ampCol)}, bin ${kev ? fmt(bw * 1000, 1) + " eV" : fmt(bw * ok[0].inf.scale, 2) + " ADC"})</th>
-    <th>Resolution at ${LINE_KEV} keV</th><th>raw*</th><th>drift-corr.*</th><th>temp-corr.*</th><th>Expected (noise)</th></tr>` +
+    <th>Resolution at ${LINE_KEV} keV</th><th>raw*</th><th>drift-corr.*</th><th>temp-corr.*</th><th title="Temperature + gain drift (thesis; katherina runs only)">T + gain drift*</th><th>Expected (noise)</th></tr>` +
     rows.map((r) => `<tr><td><span class="swatch" style="background:${color(r.s.id)}"></span> ${esc(runName(r.s))} <span class="muted small">${when(r.s.id)}</span></td>
       <td>${r.n}</td><td>${fmt(r.centre, 1)} <span class="muted small">${r === rows[0] ? "" : `(${r.centre - c0 >= 0 ? "+" : ""}${fmt(r.centre - c0, 1)})`}</span></td>${cell(r, "fwhmNow", kev ? 1 : 2, ` <span class="muted small">± ${fmt(r.fwhmErr, kev ? 1 : 2)} ${u}</span>`)}
-      ${cell(r, "ev", 1, ` <span class="muted small">± ${fmt(r.evErr, 1)} eV</span>`)}${cell(r, "raw")}${cell(r, "drift")}${cell(r, "temp")}<td>${fmt(r.exp, 1)}</td></tr>`).join("") +
-    `<tr><td colspan="9" class="muted small" style="text-align:left">All traces. Line centres differ by how each method defines the amplitude (e.g. baseline = highest sample, biased up by noise; exponent_fit = peak of a free double-exponential, which sits lower); the temperature correction refers every run to the same T4 (median of all valid readings). FWHM = 2.355 σ of a Gaussian fitted to the line. Energies: each run calibrated with its own fitted line position = ${LINE_KEV} keV.
+      ${cell(r, "ev", 1, ` <span class="muted small">± ${fmt(r.evErr, 1)} eV</span>`)}${cell(r, "raw")}${cell(r, "drift")}${cell(r, "temp")}${cell(r, "fin")}<td>${fmt(r.exp, 1)}</td></tr>`).join("") +
+    `<tr><td colspan="10" class="muted small" style="text-align:left">All traces. Line centres differ by how each method defines the amplitude (e.g. baseline = highest sample, biased up by noise; exponent_fit = peak of a free double-exponential, which sits lower); the temperature correction refers every run to the same T4 (median of all valid readings). FWHM = 2.355 σ of a Gaussian fitted to the line. Energies: each run calibrated with its own fitted line position = ${LINE_KEV} keV.
       Resolution and the * columns in eV (* stored with the run: bin-integrated fit, automatic bin, fit ±2.5σ). Bold = best. Tick runs in the sidebar to add them.</td></tr>`;
   plot("plot-cmp-hist", hist, { shapes,
     title: { text: `${kev ? "Energy" : "Amplitude"} spectra, all traces, ${colName(state.ampCol)}` },
@@ -741,10 +768,10 @@ async function renderCompare() {
     yaxis: { title: { text: "Traces per bin" } } });
 
   if (datas.length < 2) { noData("plot-cmp-diff", "Tick another run in the sidebar to compare trace by trace"); return; }
-  const a0 = datas[0].columns[state.ampCol] || datas[0].columns.amplitude;
+  const a0 = colOf(datas[0].columns, state.ampCol);
   const diffs = [];
   datas.slice(1).forEach((d) => {
-    const a1 = d.columns[state.ampCol] || d.columns.amplitude;
+    const a1 = colOf(d.columns, state.ampCol);
     const I = a1.map((x, i) => (fin(x) && fin(a0[i]) ? i : -1)).filter((i) => i >= 0);
     const dv = I.map((i) => a1[i] - a0[i]), m = median(dv), rs = robustSigma(dv) || 1;
     diffs.push({ type: "scattergl", mode: "markers", x: I, y: dv.map((x) => x - m), customdata: I,
@@ -814,6 +841,32 @@ async function renderAlgorithm(d) {
   const md = _algoCache[m];
   if (!md) { box.innerHTML = `<p class="muted">No algorithm description for method <code>${esc(m)}</code> yet.</p>`; return; }
   box.innerHTML = window.katex ? renderMarkdownMath(md) : marked.parse(md);
+  foldSteps(box, m);
+}
+// Every "## Step ..." section becomes a foldable block (heading = the always-visible title). Which steps are open
+// is remembered per method while the page is open, so switching tabs does not collapse them again.
+const _openSteps = {};
+function foldSteps(box, method) {
+  const open = _openSteps[method] || (_openSteps[method] = new Set());
+  for (const h of [...box.querySelectorAll(":scope > h2")]) {
+    if (!/^Step\s/i.test(h.textContent.trim())) continue;
+    const det = document.createElement("details");
+    det.className = "step";
+    const key = h.textContent.trim();
+    det.open = open.has(key);
+    const sum = document.createElement("summary");
+    sum.innerHTML = h.innerHTML;
+    det.appendChild(sum);
+    // drop a horizontal rule directly before the step (the fold box is its own separator)
+    if (h.previousElementSibling && h.previousElementSibling.tagName === "HR") h.previousElementSibling.remove();
+    let el = h.nextSibling;
+    while (el && !(el.nodeType === 1 && (el.tagName === "H2" || el.tagName === "HR"))) {
+      const next = el.nextSibling; det.appendChild(el); el = next;
+    }
+    if (el && el.tagName === "HR") el.remove();
+    h.replaceWith(det);
+    det.addEventListener("toggle", () => { det.open ? open.add(key) : open.delete(key); });
+  }
 }
 async function renderNotes() {
   const id = state.primary; if (!id) return;

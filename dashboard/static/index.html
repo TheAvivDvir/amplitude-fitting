@@ -47,6 +47,7 @@
           <button data-v="amplitude" class="on">Raw</button>
           <button data-v="amplitude_drift">Drift-corrected</button>
           <button data-v="amplitude_temp">Temperature-corrected</button>
+          <button data-v="amplitude_final" title="Temperature correction followed by the gain-drift correction, as in K. von Schoeler's thesis (katherina runs). Runs without it show their temperature-corrected amplitudes.">T + gain drift</button>
         </div>
         <label>Bin <input id="bin-width" type="number" value="2" min="0.1" step="0.5" disabled> <span id="bin-unit">ADC</span></label>
         <label title="Optimal histogram bin width (Shimazaki–Shinomoto, 0.25–8 ADC counts). The Gaussian fit is integrated over each bin, so the FWHM does not depend on the bin width. Untick to type a width."><input id="bin-auto" type="checkbox" checked> auto</label>
@@ -98,6 +99,7 @@
         <div class="card"><div id="plot-event" class="plot"></div></div>
         <div class="card span2"><div id="plot-temp" class="plot xtall"></div></div>
         <div class="card span2"><div id="plot-temp-resid" class="plot"></div></div>
+        <div class="card span2"><div id="plot-temp-time" class="plot"></div></div>
         <div class="card"><div id="plot-noise" class="plot"></div></div>
       </div>
     </section>

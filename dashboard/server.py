@@ -82,7 +82,10 @@ def algorithm_text(method: str) -> str:
     common = ALGO_DIR / "_common.md"
     if not f.exists():
         return ""
-    return f.read_text(encoding="utf-8") + ("\n\n---\n\n" + common.read_text(encoding="utf-8") if common.exists() else "")
+    text = f.read_text(encoding="utf-8")
+    if "<!-- standalone" in text:  # page explains the shared steps itself
+        return text
+    return text + ("\n\n---\n\n" + common.read_text(encoding="utf-8") if common.exists() else "")
 
 
 def list_runs():

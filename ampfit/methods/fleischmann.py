@@ -11,9 +11,19 @@ DESCRIPTION = ("Optimal filter: template (Musterpuls) = average of clean traces,
                "pre-trigger region of clean traces (noise_source='pretrigger', default) or from clean-trace residuals "
                "(noise_source='residuals', the notebook's choice), filter g_k ~ p_k* / n_k^2. The maximum of the filtered signal (parabola vertex over lags "
                "+-max_shift) is the amplitude. Template and noise spectrum are rebuilt until the clean set is stable. "
-               "Round 0 uses the median pulse and white noise.")
+               "Round 0 uses the median pulse and white noise. edge='detrend' (default) removes the trace-end-to-start jump "
+               "the DFT sees, by subtracting a straight line from trace and template. gain_drift='thesis' (default): after the "
+               "temperature correction, K. von Schoeler's gain-drift correction (piecewise in time, interval from a scan; "
+               "drift_dt_s<0 = scan) -> 'T + gain drift'.")
 PARAMS = {"max_shift": 50, "z_cut": 5.0, "n_iter_max": 4, "stable_fraction": 0.002, "chunk": 500,
-          "noise_source": "pretrigger", "noise_lowf": "powerlaw"}
+          "noise_source": "pretrigger", "noise_lowf": "powerlaw", "edge": "detrend",
+          "gain_drift": "thesis", "drift_dt_s": -1.0}
+# edge: the DFT joins the trace's end to its start. The pulse has not decayed by the end (~29% of the peak), so there is
+#   a jump of ~0.29 A at the join, in the trace and in the template; it pins the shift at lag 0 (2026-12-09).
+#   "detrend" (default since 2026-12-09: 42.2 vs 45.6 eV T-corrected) = subtract from trace and template the straight line through the
+#   mean of their first and last EDGE_AVG samples before filtering (removes the jump; the fit and chi2 use the same);
+#   "wrap" = as the notebook (jump kept).
+EDGE_AVG = 32
 # noise_source: "pretrigger" = Welch/Hann periodogram of samples 0..baseline_end (no pulse there) of clean traces,
 #   interpolated to the full-trace frequency grid - stationary noise, as Fleischmann's Ruhesignale (sec. 7.3.2).
 #   "residuals" = |trace - A p|^2 of clean traces (the notebook). Residuals also contain trace-to-trace pulse-shape
@@ -45,16 +55,34 @@ def pretrigger_psd(ds, mask, lowf="powerlaw", block=1000):
     return n * out
 
 
-def run(ds, run, max_shift, z_cut, n_iter_max, stable_fraction, chunk, noise_source, noise_lowf):
+def remove_edge_jump(Y, k=EDGE_AVG):
+    """Subtract the straight line through the means of the first and last k samples (rows of Y, or a 1-d array)."""
+    Y = np.asarray(Y, dtype=np.float64)
+    n = Y.shape[-1]
+    a = Y[..., :k].mean(axis=-1, keepdims=True)
+    b = Y[..., -k:].mean(axis=-1, keepdims=True)
+    x = (np.arange(n) - (k - 1) / 2) / (n - k)
+    return Y - a - (b - a) * x
+
+
+def run(ds, run, max_shift, z_cut, n_iter_max, stable_fraction, chunk, noise_source, noise_lowf, edge="detrend",
+        gain_drift="thesis", drift_dt_s=-1.0):
+    if gain_drift not in ("thesis", "none"):
+        raise ValueError(f"gain_drift must be 'thesis' or 'none', got {gain_drift!r}")
+    # thesis ch. 3.5 gain drift is applied in Run.finalize, after the temperature correction
+    run.add_stats(gain_drift=gain_drift, gain_drift_dt_param=float(drift_dt_s))
     traces, baselines, N, n, be = ds.traces, ds.baselines, ds.N, ds.n_samples, ds.baseline_end
     n_freq = n // 2 + 1
     w_bins = np.full(n_freq, 2.0)
     w_bins[0] = 0.0
     w_bins[-1] = 1.0 if n % 2 == 0 else 2.0
     lags = np.arange(-max_shift, max_shift + 1)
+    if edge not in ("wrap", "detrend"):
+        raise ValueError(f"edge must be 'wrap' or 'detrend', not {edge!r}")
+    prep = remove_edge_jump if edge == "detrend" else (lambda Y: Y)
 
     def filter_parts(p, J):
-        P = rfft(p)
+        P = rfft(prep(p))
         J = J.copy()
         J[0] = J[1] if J[0] <= 0 else J[0]
         phi = np.conj(P) / J
@@ -66,7 +94,7 @@ def run(ds, run, max_shift, z_cut, n_iter_max, stable_fraction, chunk, noise_sou
         out = np.zeros(N, dtype=[("A", "f8"), ("shift", "f8"), ("chi2", "f8"), ("max_resid", "f8")])
         for start in range(0, N, chunk):
             sl = slice(start, min(start + chunk, N))
-            E = rfft(traces[sl] - baselines[sl, None], axis=1)
+            E = rfft(prep(traces[sl] - baselines[sl, None]), axis=1)
             filt = irfft(E * phi, n, axis=1) * n / norm
             cand = filt[:, lags % n]
             rows = np.arange(cand.shape[0])
@@ -78,7 +106,7 @@ def run(ds, run, max_shift, z_cut, n_iter_max, stable_fraction, chunk, noise_sou
             delta = np.clip(np.where(ok, 0.5 * (ym - yp) / c_safe, 0.0), -1, 1)
             A = np.where(ok, y0 - (yp - ym) ** 2 / (8 * c_safe), y0)
             s = lags[b] + delta
-            R = E - A[:, None] * rfft(shift_rows(p, s), axis=1)
+            R = E - A[:, None] * rfft(prep(shift_rows(p, s)), axis=1)
             out["A"][sl], out["shift"][sl] = A, s
             out["chi2"][sl] = (w_bins * np.abs(R) ** 2 / J).sum(axis=1)
             R[:, 0] = 0.0
@@ -145,7 +173,7 @@ def run(ds, run, max_shift, z_cut, n_iter_max, stable_fraction, chunk, noise_sou
     run.set_flags(flags)
     run.set_model("template", template=p)  # fit_i = baseline_i + A_i * p(t - shift_i)
     run.add_stats(ndf=ndf, fwhm_expected_adc=float(fwhm_expected), template_amplitude_adc=float(template_amplitude),
-                  noise_source=noise_source)
+                  noise_source=noise_source, edge=edge)
     J_other = residual_psd(p, fp, clean) if noise_source != "residuals" else pretrigger_psd(ds, clean, noise_lowf)
 
     t = ds.t

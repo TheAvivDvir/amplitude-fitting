@@ -66,6 +66,14 @@ run them in the background and tell the user they will appear in the dashboard w
 - **Algorithm tab**: every method has `ampfit/methods/algorithms/<method>.md` (Markdown + LaTeX in `$...$` / `$$...$$`,
   rendered with KaTeX), followed on the page by the shared steps in `_common.md`. Keep them in sync with the code when
   a method or a shared step (clean flags, corrections, FWHM fit) changes; a new method needs its own page.
+  A page starting with `<!-- standalone` gets no `_common.md` appended. `fleischmann.md` (2026-12-09, user's request) is
+  being rewritten as a chronological walk through `run()`: one step at a time, helpers explained in `<details>`
+  fold-out boxes, simple words. User feedback: focus on concepts and math, not code (code only as a small grey
+  "In the code:" line per step), real numbers from the run; write one step, then ask before the next. Every `## Step ...` section is folded into a `<details class="step">`
+  by `foldSteps` in app.js (user's request). Complete (steps 1–7, 2026-12-09). It quotes numbers of run
+  20261209-124214_fleischmann (detrend default) and explains the shared steps itself (step 3 clean flags, step 7 corrections + FWHM),
+  so a change to those in common.py must also be made there, not only in `_common.md`. `katherina.md` (4 steps) and
+  `zscore_minuit.md` (6 steps) were rewritten the same way on 2026-12-09; the other methods still use the old style.
 - **New method**: copy the structure of an existing module. Must set columns `amplitude` (ADC counts, peak above
   baseline) and `clean` (bool). Should set `chi2` + `run.add_stats(ndf=...)`, flags (`run.set_flags`) and a fit model
   (`run.set_model("template", template=...)` with columns A, c, shift, or `"function"` with `p:<name>` columns and
@@ -85,6 +93,8 @@ run them in the background and tell the user they will appear in the dashboard w
 - **Always report and plot ALL traces** (user's choice, 2026-11-30). The clean/flagged selection is internal to the
   methods (building templates, noise spectra, fitting the drift/temperature corrections) and is never shown as a split
   in the dashboard or used for the reported FWHM. Methods still store `clean` and `flag:*` columns for that internal use.
+- Every run stores `time_s` (trigger time, s, from Timestamp in ns; added by `finalize`, backfilled by `restats`).
+  Diagnostics tab: "Temperature-corrected amplitude vs. trigger time" (clean traces, median per minute; user's request).
 - Units: everything stored in ADC counts. The dashboard can show amplitudes relative to the median.
 - FWHM (user's choice, 2026-11-30): **Gaussian fit** to the histogram peak, FWHM = 2.3548 σ
   (`common.gaussian_fit_fwhm`; dashboard: `gaussFit` in app.js — keep the two identical). **Bin-integrated** (user's
@@ -114,4 +124,30 @@ run them in the background and tell the user they will appear in the dashboard w
   T4 and the amplitude agree on fast (event-to-event) T changes (r~0.8) but differ by sigma~274 T4 units (noise: 88);
   roughly half T4 reading error, half non-noise amplitude scatter. See the "resolution-floor" analysis run and
   `analyses/resolution_floor.py`.
+- fleischmann's shift is stuck at 0 (2026-12-09): the DFT wraps the trace, whose end (pulse still at 29%) does not
+  match its start, so the filtered trace has a 63-ADC spike at lag 0. Real jitter (katherina / zscore_minuit) is
+  ~±0.66 samples. Missing time fit costs <0.014 ADC; but removing the edge jump (subtract a start-to-end line from
+  trace and template) changes amplitudes by ~0.7 ADC rms. Tested 2026-12-09: param `edge="detrend"` (line through
+  mean of first/last 32 samples, `remove_edge_jump`) -> T-corrected 42.2 eV vs 45.6 (bootstrap 3.0 ± 1.2 eV), shifts
+  real (r=0.98 with zscore_minuit). Run 20261209-122059 (now in _trash; same numbers as 20261209-124214). **Default is now "detrend"**
+  (user's choice, 2026-12-09); the Algorithm page describes it (step 2a) with that run's numbers.
+- fleischmann gain drift (2026-12-09, user's request): param `gain_drift="thesis"` (default) applies the thesis ch. 3.5
+  gain-drift correction after the shared temperature correction, in `Run.finalize` (stats `gain_drift`; restats
+  --recorrect redoes it) -> column amplitude_final ("T + gain drift"). Run 20261209-133046: 42.2 -> 35.0 eV; scan has no
+  minimum, so the shortest interval (30 s) is used. Even/odd cross-check: 41.6 -> 37.5 eV (stored value ~2 eV
+  optimistic); katherina same check 53.1 -> 39.4.
+- katherina (2026-12-09, user's goal: **as close as possible to K. von Schoeler's thesis**, to compare with fleischmann;
+  skip what partial data cannot support, don't force it). Follows thesis ch. 3.2 (detector-wide noise `noise_ref="pixel"`,
+  fractional shift `frac_step`, clean = chi2-cut G<=2), ch. 3.4 temperature and ch. 3.5/A.6 gain drift
+  (`corrections="thesis"`, `ampfit/thesis.py`): co-triggered T4 only (T4dt<1 ms; real readings exist only for t<2816 s),
+  hold-off vs earlier events of this pixel (scanned -> 0.1 s), natural spline over time, plain LS on line events,
+  A/(c0+c1 T); then piecewise-in-time gain drift, interval from the R=a2/dt+a1 dt+a0 fit (61 s). The method writes its
+  own `amplitude_temp` and `amplitude_final` (dashboard button "T + gain drift"); finalize/restats then skip the shared
+  temperature correction (stats `corrections="thesis"`). Template selection stays the notebook's chi2-vs-median cut
+  (stand-in for the thesis' hand-picked reference + 2 sigma). Run 20261209-131600: T 52.8 eV, T+drift 38.2 eV.
+  Same corrections on both: shared T katherina 46.8 / fleischmann 42.2; thesis T+drift 38.2 / 36.5 eV. Gain drift is
+  partly optimistic (same line corrects and measures; even/odd cross-check ~41-42 eV). The old notebook version had
+  4 traces with a pre-trigger pulse in the template (fixed by the pixel noise).
+- zscore_minuit (2026-12-09): chi2/ndf 5.6 comes almost entirely from the rise (samples 3800-4600, residual ~80x noise^2,
+  ~±60 ADC): the 8-parameter formula does not follow the pulse start.
 - Temperature correction only covers the 2813 traces with a fresh T4 reading; compare methods on those traces.

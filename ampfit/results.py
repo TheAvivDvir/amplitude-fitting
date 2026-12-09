@@ -48,7 +48,7 @@ def fwhm_stats(cols: dict, clean: np.ndarray | None = None) -> dict:
     (The clean selection is internal to the methods - templates, noise spectra, correction fits - and is
     deliberately not used for the reported spectrum.)"""
     res = {}
-    for col in ["amplitude", "amplitude_drift", "amplitude_temp"]:
+    for col in ["amplitude", "amplitude_drift", "amplitude_temp", "amplitude_final"]:
         if col in cols:
             res[col] = {"all": fwhm_of(np.asarray(cols[col], dtype=float))}
     return _jsonable(res)
@@ -77,6 +77,14 @@ def restats(verbose: bool = True, recorrect: bool = False):
             continue
         clean = cols.get("clean", np.ones(len(cols["amplitude"]), bool)).astype(bool)
         st = summary.setdefault("stats", {})
+        if "time_s" not in cols and summary.get("data_file"):  # backfill the trigger time of older runs
+            from .data import PROJECT_DIR, cache_dir_for
+            f = summary["data_file"]
+            if f not in meta_cache:
+                meta_cache[f] = dict(np.load(cache_dir_for(PROJECT_DIR / "data" / f) / "meta.npz"))
+            if "Timestamp" in meta_cache[f]:
+                cols["time_s"] = meta_cache[f]["Timestamp"][:len(cols["amplitude"])].astype(float) * 1e-9
+                np.savez(pt, **cols)
         if recorrect and summary.get("data_file"):
             from .data import PROJECT_DIR, cache_dir_for
             f = summary["data_file"]
@@ -85,8 +93,19 @@ def restats(verbose: bool = True, recorrect: bool = False):
             A = cols["amplitude"].astype(float)
             ds = SimpleNamespace(meta={k: v[:len(A)] for k, v in meta_cache[f].items()})
             cols["amplitude_drift"], s1 = drift_correct(A, clean)
-            cols["amplitude_temp"], s2 = temperature_correct(ds, A, clean)
-            _pop_T_columns(s2, cols)
+            if st.get("corrections") == "thesis":  # method's own temperature correction (ampfit/thesis.py): keep
+                s2 = {}
+            else:
+                cols["amplitude_temp"], s2 = temperature_correct(ds, A, clean)
+                _pop_T_columns(s2, cols)
+                if st.get("gain_drift") == "thesis" and "Timestamp" in ds.meta:
+                    from . import thesis
+                    ts = ds.meta["Timestamp"].astype(float) * 1e-9
+                    cal = thesis.calibration_events(cols["amplitude_temp"], clean)
+                    cols["amplitude_final"], s3, _ = thesis.gain_drift(ts, cols["amplitude_temp"], cal,
+                                                                     float(st.get("gain_drift_dt_param", -1.0)),
+                                                                     log=lambda *a: None)
+                    s2 = {**s2, **s3}
             st.pop("temperature_fit", None)
             st.update(_jsonable({**s1, **s2}))
             np.savez(pt, **cols)
@@ -167,10 +186,28 @@ class Run:
             cols.setdefault("baseline", self.ds.baselines)
             cols.setdefault("baseline_slope", self.ds.baseline_slope)
             cols.setdefault("T4", self.ds.meta["T4"].astype(float))
+            if "Timestamp" in self.ds.meta:  # trigger time of each trace, seconds (Timestamp is in ns)
+                cols.setdefault("time_s", self.ds.meta["Timestamp"].astype(float) * 1e-9)
             try:
                 cols["amplitude_drift"], s1 = drift_correct(A, clean)
-                cols["amplitude_temp"], s2 = temperature_correct(self.ds, A, clean)
-                _pop_T_columns(s2, cols)
+                if "amplitude_temp" in cols:  # the method made its own (e.g. katherina, corrections='thesis')
+                    s2 = {}
+                else:
+                    cols["amplitude_temp"], s2 = temperature_correct(self.ds, A, clean)
+                    _pop_T_columns(s2, cols)
+                if self.stats.get("gain_drift") == "thesis" and "amplitude_final" not in cols:
+                    # thesis ch. 3.5 gain drift after the temperature correction, calibration line = clean traces
+                    from . import thesis
+                    ts = self.ds.meta["Timestamp"].astype(float) * 1e-9
+                    Ac = cols["amplitude_temp"]
+                    cal = thesis.calibration_events(Ac, clean)
+                    self.log("Gain-drift correction (thesis ch. 3.5) after the temperature correction:")
+                    Af, s3, scans = thesis.gain_drift(ts, Ac, cal, float(self.stats.get("gain_drift_dt_param", -1.0)),
+                                                      log=self.log)
+                    cols["amplitude_final"], cols["cal_event"] = Af, cal
+                    s2 = {**s2, **s3}
+                    for name, fig in thesis.gain_drift_figures(ts, Ac, Af, s3, scans):
+                        self.add_figure(name, fig)
                 self.stats.update(_jsonable({**s1, **s2}))
             except Exception as e:  # noqa: BLE001
                 self.log(f"[finalize] corrections failed: {e}")
